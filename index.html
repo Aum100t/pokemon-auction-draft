@@ -142,6 +142,9 @@
     <section class="team-editor hidden" id="lobby-team-editor">
       <h3>📝 ส่ง Team Sheet ก่อนเริ่มการแข่งขัน</h3>
       <p class="small-text">ผู้เล่นทุกคนต้องส่งก่อนผู้จัดเริ่มได้ ใช้ได้ทุกโหมด วางโค้ดทีมจาก Pokémon Showdown ได้เลย ระบบจะไม่นำบรรทัด EVs ไปแสดง และใช้ข้อมูลนี้คำนวณ Meta</p>
+      <button type="button" class="primary" id="btn-lobby-builder">🧩 สร้าง / กรอกทีมเอง (แนะนำ)</button>
+      <div class="sheet-aid-row"><span class="small-text">เสริมด้วย:</span><button type="button" class="btn-leave-small" id="btn-lobby-aid-code">📋 โค้ด Showdown</button><button type="button" class="btn-leave-small" id="btn-lobby-aid-photo">📷 ภาพถ่าย / รูปภาพ</button></div>
+      <p class="small-text sheet-code-label">หรือวางโค้ดทีมตรงนี้แล้วกดส่งได้เลย</p>
       <div id="lobby-saved-team-row" class="saved-team-row hidden"><select id="lobby-saved-team-select"></select><button type="button" class="btn-leave-small" id="btn-load-saved-team">📂 ใช้ทีมที่บันทึกไว้</button></div>
       <textarea id="lobby-team-input" rows="14" placeholder="วางโค้ดทีมจาก Pokémon Showdown ที่นี่"></textarea>
       <button class="primary" id="btn-save-lobby-team">ส่ง Team Sheet</button>

@@ -182,7 +182,6 @@ document.getElementById("btn-create").addEventListener("click", async () => {
   };
 
   await set(ref(db, "rooms/" + roomId), roomData);
-  onDisconnect(ref(db, `rooms/${roomId}/players/${playerId}`)).remove();
   enterLobby(roomId, playerId, true);
 });
 
@@ -242,7 +241,6 @@ document.getElementById("btn-join").addEventListener("click", async () => {
     team: []
   });
 
-  onDisconnect(ref(db, `rooms/${code}/players/${playerId}`)).remove();
   enterLobby(code, playerId, false);
 });
 
@@ -267,7 +265,6 @@ document.getElementById("btn-join-viewer").addEventListener("click", async () =>
       name, userUid: currentUser.uid, money: 0, isHost: false, isSpectator: true, isViewer: true,
       joinedAt: Date.now(), pickTicketUsed: false, banTicketUsed: false, giftCount: 0, team: []
     });
-    if (room.status === "waiting") onDisconnect(ref(db, `rooms/${code}/players/${playerId}`)).remove();
     homeError.textContent = "";
     enterLobby(code, playerId, false);
   } catch (e) {
@@ -285,6 +282,7 @@ function enterLobby(roomId, playerId, hostStatus) {
 
   localStorage.setItem("vgcLab_roomId", roomId);
   localStorage.setItem("vgcLab_playerId", playerId);
+  startPresence(roomId, playerId);
 
   screenHome.classList.add("hidden");
   screenLobby.classList.remove("hidden");
@@ -312,19 +310,25 @@ function enterLobby(roomId, playerId, hostStatus) {
     const room = snapshot.val();
     latestRoom = room;
 
-    // โดนโฮสต์เตะออกจากห้อง (เฉพาะตอนยังรอเริ่ม ผู้เล่นจะถูกลบออกจาก room.players ไปเลย) -> เด้งกลับหน้าแรก
+    // ชื่อตัวเองหายจากห้อง: ถ้ายังเป็นสมาชิก (ไม่ได้โดนเตะ) เช่นหลุดการเชื่อมต่อตอนพักแท็บ -> กู้คืนให้เงียบๆ
+    if (!selfLeaving && selfMissingAction(room, currentUser?.uid, currentPlayerId, selfRestoreAttempts) === "restore") {
+      selfRestoreAttempts++;
+      restoreDroppedPlayer(roomId, currentPlayerId, room).catch(error => console.error("restore player failed:", error));
+      return;
+    }
+    if (room.players?.[currentPlayerId]) {
+      selfRestoreAttempts = 0;
+      if (room.status === "waiting") cacheSelf(roomId, currentPlayerId, room.players[currentPlayerId]);
+    }
+    // โดนโฮสต์เตะออกจากห้อง (การเตะลบ uid ออกจาก memberUids และลบผู้เล่นออกจาก room.players) -> เด้งกลับหน้าแรก
     if (!selfLeaving && room.players && !room.players[currentPlayerId]) {
+      stopPresence(true);
+      localStorage.removeItem("vgcLab_self");
       localStorage.removeItem("vgcLab_roomId");
       localStorage.removeItem("vgcLab_playerId");
       alert("คุณถูกโฮสต์เตะออกจากห้องนี้แล้ว");
       location.reload();
       return;
-    }
-
-    // เกมเริ่มแล้ว -> ยกเลิกการลบอัตโนมัติตอนหลุดการเชื่อมต่อ
-    if (room.status !== "waiting" && !disconnectCancelled) {
-      onDisconnect(ref(db, `rooms/${roomId}/players/${playerId}`)).cancel();
-      disconnectCancelled = true;
     }
 
     if (room.status === "waiting") {
@@ -401,7 +405,7 @@ function renderLobby(room) {
     const p = players[pid];
     const li = document.createElement("li");
     const canKick = isHost && pid !== currentPlayerId && !p.isHost;
-    li.innerHTML = `<span>${escapeHtml(p.name)}</span>${p.isHost ? '<span class="badge">HOST</span>' : ''}${p.isSpectator ? '<span class="badge">SPECTATOR</span>' : ''}${requiresTeamSheet && !p.isSpectator ? (hasSubmittedTeamSheet(p) ? '<span class="badge team-sheet-ready">📄 ส่ง Team Sheet แล้ว</span>' : `<span class="badge team-sheet-missing">${sheetMandatory ? "⏳ รอ Team Sheet" : "ยังไม่ส่ง (ไม่บังคับ)"}</span>`) : ''}${gachaMode && !p.isSpectator ? `<span class="badge ${(p.team?.length || 0) >= GACHA_MIN_TO_START ? 'team-sheet-ready' : 'team-sheet-missing'}">📦 ${p.team?.length || 0}/${gachaBoxSize(room)}</span>` : ''}${canKick ? `<button class="btn-kick" data-kick-lobby="${pid}">เตะออก</button>` : ''}`;
+    li.innerHTML = `<span>${escapeHtml(p.name)}</span>${presenceMap[pid] === false ? '<span class="badge offline" title="ปิดหน้าเว็บ สลับแท็บ หรือสัญญาณหลุด กลับมาแล้วจะเชื่อมต่อใหม่เอง">🔌 ออฟไลน์</span>' : ''}${p.isHost ? '<span class="badge">HOST</span>' : ''}${p.isSpectator ? '<span class="badge">SPECTATOR</span>' : ''}${requiresTeamSheet && !p.isSpectator ? (hasSubmittedTeamSheet(p) ? '<span class="badge team-sheet-ready">📄 ส่ง Team Sheet แล้ว</span>' : `<span class="badge team-sheet-missing">${sheetMandatory ? "⏳ รอ Team Sheet" : "ยังไม่ส่ง (ไม่บังคับ)"}</span>`) : ''}${gachaMode && !p.isSpectator ? `<span class="badge ${(p.team?.length || 0) >= GACHA_MIN_TO_START ? 'team-sheet-ready' : 'team-sheet-missing'}">📦 ${p.team?.length || 0}/${gachaBoxSize(room)}</span>` : ''}${canKick ? `<button class="btn-kick" data-kick-lobby="${pid}">เตะออก</button>` : ''}`;
     listEl.appendChild(li);
   });
   listEl.querySelectorAll("button[data-kick-lobby]").forEach(btn => btn.addEventListener("click", () => kickPlayerFromLobby(btn.dataset.kickLobby)));
@@ -446,7 +450,7 @@ function renderLobbyTeamEditor(room) {
   const sheetTitle = editor.querySelector("h3"), sheetHint = editor.querySelector("p.small-text");
   if (sheetTitle) sheetTitle.textContent = mandatory ? "📝 ส่ง Team Sheet ก่อนเริ่มการแข่งขัน" : "📝 ส่ง Team Sheet (ไม่บังคับ)";
   if (sheetHint) sheetHint.textContent = mandatory
-    ? "ผู้เล่นทุกคนต้องส่งก่อนผู้จัดเริ่มได้ วางโค้ดทีมจาก Pokémon Showdown ได้เลย ระบบจะไม่นำบรรทัด EVs ไปแสดง และใช้ข้อมูลนี้คำนวณ Meta"
+    ? "ผู้เล่นทุกคนต้องส่งก่อนผู้จัดเริ่มได้ กรอกทีมในระบบสร้างทีม (หรือใช้โค้ด/ภาพถ่ายช่วยกรอก) ระบบจะไม่นำบรรทัด EVs ไปแสดง และใช้ข้อมูลนี้คำนวณ Meta"
     : "ห้องนี้ไม่บังคับส่ง จะส่งหรือไม่ส่งก็ได้ ถ้าส่ง ระบบจะไม่นำบรรทัด EVs ไปแสดง และใช้ข้อมูลนี้คำนวณ Meta";
   refreshLobbySavedTeams();
   const input = document.getElementById("lobby-team-input");
@@ -1147,6 +1151,9 @@ function findPokemonEntry(name) {
     const key = normalizePokeName(`mega-${megaMatch[1]}${megaMatch[2] ? "-" + megaMatch[2] : ""}`);
     const hit = pokemonListLookup.byApiName.get(key) || pokemonListLookup.byDisplayName.get(key);
     if (hit) return hit;
+    // เมก้าที่ Showdown ตั้งชื่อตามร่าง (เช่น Tatsugiri-Curly-Mega) -> ใช้รายการเมก้าตัวเดียวของโปเกม่อนตัวนั้น
+    const baseOnly = pokemonListLookup.byApiName.get(normalizePokeName(`mega-${megaMatch[1].split(/[-\s]/)[0]}${megaMatch[2] ? "-" + megaMatch[2] : ""}`));
+    if (baseOnly) return baseOnly;
   }
   return pokemonListLookup.byApiName.get(norm)
     || pokemonListLookup.byDisplayName.get(norm)
@@ -1235,6 +1242,13 @@ document.getElementById("btn-start").addEventListener("click", async () => {
     renderLobby(current);
     return;
   }
+  const blockers = lobbyStartBlockers(current, presenceMap);
+  if (blockers.tooFew) {
+    alert("ต้องมีผู้เล่นที่แข่งอย่างน้อย 2 คนถึงเริ่มได้ (ตรวจว่ามีคนหลุดจากห้องหรือไม่)");
+    renderLobby(current);
+    return;
+  }
+  if (blockers.offline.length && !confirm(`ผู้เล่นที่ออฟไลน์อยู่: ${blockers.offline.map(pid => current.players?.[pid]?.name || "?").join(", ")}\nถ้าเริ่มตอนนี้จะถูกจับคู่ด้วย แต่อาจไม่มีใครบันทึกผลให้ ต้องการเริ่มเลยไหม? (กด "ยกเลิก" เพื่อรอเขากลับมา หรือเตะออกก่อน)`)) return;
   if (isGachaRoom(current)) {
     const notReady = gachaNotReadyIds(current);
     if (notReady.length) {
@@ -2237,6 +2251,7 @@ async function leaveRoom({ confirmFirst = true, preservePlayer = false } = {}) {
   const roomId = currentRoomId;
   const playerId = currentPlayerId;
   selfLeaving = true;
+  stopPresence(true);
 
   try {
     if (roomId && playerId) {
@@ -2261,6 +2276,7 @@ async function leaveRoom({ confirmFirst = true, preservePlayer = false } = {}) {
 
   localStorage.removeItem("vgcLab_roomId");
   localStorage.removeItem("vgcLab_playerId");
+  localStorage.removeItem("vgcLab_self");
   location.reload();
 }
 
@@ -2297,10 +2313,14 @@ async function restoreSavedRoom() {
   restoringSavedRoom = true;
   try {
     const snap = await get(ref(db, `rooms/${savedRoomId}/players/${savedPlayerId}`));
-    if (snap.exists()) {
-      const roomSnap = await get(ref(db, `rooms/${savedRoomId}`));
-      const room = roomSnap.val();
-      if (room) enterLobby(savedRoomId, savedPlayerId, room.hostId === savedPlayerId);
+    const roomSnap = await get(ref(db, `rooms/${savedRoomId}`));
+    const room = roomSnap.val();
+    if (!room) { localStorage.removeItem("vgcLab_roomId"); localStorage.removeItem("vgcLab_playerId"); }
+    else if (snap.exists()) enterLobby(savedRoomId, savedPlayerId, room.hostId === savedPlayerId);
+    else if (selfMissingAction(room, currentUser.uid, savedPlayerId, 0) === "restore") {
+      // ชื่อหลุดจากห้องเพราะตัดการเชื่อมต่อ (ไม่ได้โดนเตะ) -> กู้คืนแล้วกลับเข้าห้อง
+      await restoreDroppedPlayer(savedRoomId, savedPlayerId, room);
+      enterLobby(savedRoomId, savedPlayerId, room.hostId === savedPlayerId);
     }
   } catch (e) {
     console.warn("restore room failed:", e);
@@ -3382,7 +3402,10 @@ function renderEventDetail() {
     const sheet = mine.teamSheet || teamSheetWithoutEvs(mine.teamText);
     playerArea += `<section class="team-editor">
       <h3>📝 ส่ง Team Sheet ล่วงหน้า</h3>
-      <p class="small-text">วางโค้ดทีมจาก Pokémon Showdown ได้เลย ไม่ต้องรอเข้าห้อง ระบบจะไม่นำบรรทัด EVs ไปแสดง</p>
+      <p class="small-text">ส่งล่วงหน้าได้เลย ไม่ต้องรอเข้าห้อง ระบบจะไม่นำบรรทัด EVs ไปแสดง</p>
+      <button type="button" class="primary" data-ev-act="builder">🧩 สร้าง / กรอกทีมเอง (แนะนำ)</button>
+      <div class="sheet-aid-row"><span class="small-text">เสริมด้วย:</span><button type="button" class="btn-leave-small" data-ev-act="builder-code">📋 โค้ด Showdown</button><button type="button" class="btn-leave-small" data-ev-act="builder-photo">📷 ภาพถ่าย / รูปภาพ</button></div>
+      <p class="small-text">หรือวางโค้ดทีมตรงนี้แล้วกดส่งได้เลย</p>
       ${evSavedPicker()}<textarea id="ev-team-input" rows="14" placeholder="วางโค้ดทีมจาก Pokémon Showdown ที่นี่">${escapeHtml(prevTeam ?? mine.teamText ?? "")}</textarea>
       <button class="primary" data-ev-act="save-team">ส่ง Team Sheet</button>
       <pre class="team-sheet-preview${sheet ? "" : " hidden"}">${escapeHtml(sheet)}</pre>
@@ -3457,6 +3480,12 @@ async function handleEventAction(act, el) {
       const teamText = document.getElementById("ev-team-input")?.value.trim() || "";
       const teamSheet = teamSheetWithoutEvs(teamText);
       await update(child(evRef, "registrations/" + uid), { teamText: teamText || null, teamSheet: teamSheet || null });
+    } else if (act === "builder" || act === "builder-code" || act === "builder-photo") {
+      openTeamBuilder({
+        aid: act === "builder-code" ? "code" : act === "builder-photo" ? "photo" : "",
+        initialText: document.getElementById("ev-team-input")?.value || ev.registrations?.[uid]?.teamText || "",
+        submit: { onUse: async (text) => { const ta = document.getElementById("ev-team-input"); if (ta) ta.value = text; await handleEventAction("save-team", null); alert("ส่ง Team Sheet แล้ว ✅"); } }
+      });
     } else if (act === "load-saved-team") {
       const saved = builder.teams[document.getElementById("ev-saved-team")?.value];
       const ta = document.getElementById("ev-team-input");
@@ -3464,7 +3493,6 @@ async function handleEventAction(act, el) {
     } else if (act === "enter") {
       const pid = ev.playerMap?.[uid];
       if (!pid || !ev.roomId) return;
-      await onDisconnect(ref(db, `rooms/${ev.roomId}/players/${pid}`)).remove();
       hideAllTopScreens();
       if (eventsUnsub) { eventsUnsub(); eventsUnsub = null; }
       enterLobby(ev.roomId, pid, false);
@@ -3522,7 +3550,6 @@ async function createRoomFromEvent(eventId) {
     settings: cfg, players, memberUids, createdAt: Date.now()
   });
   await update(ref(db, "events/" + eventId), { status: "started", roomId, playerMap });
-  onDisconnect(ref(db, `rooms/${roomId}/players/${hostPid}`)).remove();
   if (eventsUnsub) { eventsUnsub(); eventsUnsub = null; }
   hideAllTopScreens();
   enterLobby(roomId, hostPid, true);
@@ -4655,7 +4682,7 @@ if (typeof MutationObserver !== "undefined") {
 
 // ---------- Team Builder ----------
 const TB_LIMIT = 3;
-const builder = { megaView: {}, uid: "", failedAt: 0, loaded: false, loading: null, teams: {}, view: "list", editingId: null, draft: null, slot: 0, previewTimer: null };
+const builder = { aid: "", submit: null, photo: null, megaView: {}, uid: "", failedAt: 0, loaded: false, loading: null, teams: {}, view: "list", editingId: null, draft: null, slot: 0, previewTimer: null };
 function tbBlankMon() { return { species: "", nickname: "", gender: "", item: "", ability: "", nature: "", level: "", moves: ["", "", "", ""], evs: null }; }
 function tbBlankDraft() { return { name: "", code: "", evMode: "sp", mons: Array.from({ length: 6 }, tbBlankMon) }; }
 function tbNormalizeMon(m) {
@@ -4720,29 +4747,162 @@ function tbListHtml() {
     <button type="button" class="primary" data-tb="new" ${full ? "disabled" : ""}>➕ สร้างทีมใหม่</button>
     ${full ? '<p class="small-text">ครบ 3 ทีมแล้ว ลบทีมเก่าก่อนถึงจะสร้างทีมใหม่ได้</p>' : ""}`;
 }
+// ---------- ตัวเสริมการกรอก: โค้ด Showdown / ภาพถ่าย + โหมดส่งเป็น Team Sheet ----------
+let tbPhotoRun = 0, tbPhotoRenderTimer = null;
+function tbDetectEvMode(mons) { return mons.some(m => SHEET_STATS.some(k => Number(m.evs?.[k]) > 32) || tbEvTotal(m) > 66) ? "ev" : "sp"; }
+// สิ่งที่ยังขาดของโปเกม่อนแต่ละตัว (coreOnly = เฉพาะที่จำเป็นจริง: อบิลิตี้กับท่า / ไอเทมกับนิสัยไม่บังคับ)
+function tbSlotIssues(m, coreOnly = false) {
+  if (!m.species.trim()) return [];
+  const out = [], moves = m.moves.filter(Boolean).length;
+  if (!m.ability) out.push("อบิลิตี้");
+  if (moves < 4) out.push(`ท่า (${moves}/4)`);
+  if (!coreOnly) { if (!m.item) out.push("ไอเทม"); if (!m.nature) out.push("นิสัย"); }
+  return out;
+}
+function tbTabLabel(m, i) {
+  const name = m.species.trim();
+  return `${i + 1}. ${name || "ว่าง"}${name && tbSlotIssues(m, true).length ? " ⚠️" : ""}`;
+}
+function tbIssuesHtml(m) {
+  const list = tbSlotIssues(m);
+  return list.length ? `<p class="tb-issues">⚠️ ยังไม่ได้เลือก: ${list.join(", ")} (ไอเทม/นิสัยไม่บังคับ)</p>` : "";
+}
+function tbAidHtml() {
+  const tab = (key, label) => `<button type="button" class="tb-aid-tab${builder.aid === key ? " active" : ""}" data-tb="aid" data-which="${key}">${label}</button>`;
+  return `<div class="tb-aid" id="tb-aid"><h3>เสริมการกรอก (ไม่บังคับ)</h3>
+    <p class="small-text">กรอกเองด้านบนเป็นหลัก หรือให้ระบบช่วยกรอกล่วงหน้าจากโค้ดหรือภาพถ่าย แล้วเติมส่วนที่ขาดด้วยตัวเอง</p>
+    <div class="tb-aid-tabs">${tab("code", "📋 ใช้โค้ด Showdown")}${tab("photo", "📷 ใช้ภาพถ่าย / รูปภาพ")}</div>
+    <div class="tb-aid-panel${builder.aid === "code" ? "" : " hidden"}" id="tb-aid-code">
+      <textarea id="tb-import-text" rows="9" placeholder="วางโค้ดทีมจาก Pokémon Showdown ที่นี่ (EV ใส่หรือไม่ใส่ก็ได้)"></textarea>
+      <button type="button" class="primary" data-tb="import">นำเข้าทีมนี้</button></div>
+    <div class="tb-aid-panel${builder.aid === "photo" ? "" : " hidden"}" id="tb-aid-photo">
+      <p class="small-text">ถ่ายรูปชีททีม หรือเลือกภาพ/สกรีนช็อตหน้าทีม ระบบจะอ่านชื่อโปเกม่อน ไอเทม อบิลิตี้ นิสัย และท่า ส่วนที่อ่านไม่ได้จะเว้นว่างไว้ให้เติมเองด้านบน • รูปถูกอ่านในเครื่องของคุณ ไม่ถูกอัปโหลดไปไหน • ครั้งแรกต้องโหลดตัวอ่านภาพ (ต้องต่ออินเทอร์เน็ต)</p>
+      <div class="tb-photo-buttons"><label class="btn-leave-small tb-file-btn">📷 ถ่ายรูป<input type="file" accept="image/*" capture="environment" data-tb-file="camera" hidden></label><label class="btn-leave-small tb-file-btn">🖼️ เลือกรูป / สกรีนช็อต<input type="file" accept="image/*" data-tb-file="library" hidden></label></div>
+      <div id="tb-photo-body"></div></div></div>`;
+}
+function tbPhotoResultHtml(p) {
+  const r = p.result;
+  const raw = `<details><summary>ดูข้อความที่อ่านได้</summary><pre class="tb-raw">${escapeHtml(p.text || "")}</pre></details>`;
+  const retry = `<button type="button" class="btn-leave-small" data-tb="photo-retry">🔄 ลองอ่านใหม่แบบ${p.inverted ? "ไม่" : ""}กลับสี</button>`;
+  if (!r || !r.mons.length) {
+    return `<div class="tb-photo-result"><p class="error">อ่านโปเกม่อนจากภาพนี้ไม่ได้เลย ลองรูปที่คมชัด ตรงหน้า ไม่เอียงหรือสะท้อนแสง ตัวอักษรใหญ่ขึ้น หรือกรอกเอง/ใช้โค้ดแทน</p><div class="tb-photo-actions">${retry}</div>${raw}</div>`;
+  }
+  const rows = r.mons.map((m, i) => {
+    const rep = r.report[i] || { missing: [] };
+    const head = [m.item ? "@ " + escapeHtml(m.item) : "", m.ability ? "• " + escapeHtml(m.ability) : "", m.nature ? "• " + escapeHtml(m.nature) : ""].filter(Boolean).join(" ");
+    const moves = m.moves.filter(Boolean).map(escapeHtml).join(" / ") || "ไม่พบท่า";
+    return `<li><b>${i + 1}. ${escapeHtml(m.species)}</b> ${head}<br><small>${moves}</small><br>${rep.missing.length ? `<small class="tb-missing">⚠️ ยังขาด: ${rep.missing.join(", ")}</small>` : '<small class="tb-ok">✓ ข้อมูลครบ</small>'}</li>`;
+  }).join("");
+  const note = r.mons.length < 6 ? `<p class="small-text">อ่านเจอ ${r.mons.length}/6 ตัว — ที่เหลือเติมเองด้านบนได้</p>` : "";
+  return `<div class="tb-photo-result"><h4>ที่อ่านได้จากภาพ</h4><ol>${rows}</ol>${note}<p class="small-text">⚠️ ตรวจความถูกต้องก่อนใช้ เพราะ OCR อ่านพลาดได้ โดยเฉพาะภาพเอียง แสงสะท้อน หรือตัวอักษรเล็ก</p><div class="tb-photo-actions"><button type="button" class="primary" data-tb="photo-apply">✅ นำเข้าลงช่องด้านบน</button>${retry}</div>${raw}</div>`;
+}
+function tbPhotoRender() {
+  const el = document.getElementById("tb-photo-body");
+  if (!el) return;
+  const p = builder.photo;
+  if (!p) { el.innerHTML = ""; return; }
+  const busy = p.status === "loading" || p.status === "reading";
+  const bar = busy ? `<div class="tb-progress"><i style="width:${Math.round((p.progress || 0) * 100)}%"></i></div>` : "";
+  const body = p.status === "error" ? `<p class="error">${escapeHtml(p.message)}</p>` : p.status === "done" ? tbPhotoResultHtml(p) : "";
+  el.innerHTML = `<div class="tb-photo-row">${p.thumb ? `<img class="tb-photo-thumb" src="${p.thumb}" alt="">` : ""}<div class="tb-photo-info"><p class="small-text">${p.status === "error" ? "" : escapeHtml(p.message || "")}</p>${bar}</div></div>${body}`;
+}
+function tbPhotoRenderSoon() {
+  if (tbPhotoRenderTimer) return;
+  tbPhotoRenderTimer = setTimeout(() => { tbPhotoRenderTimer = null; tbPhotoRender(); }, 120);
+}
+async function tbPhotoPicked(file) {
+  if (!file || !/^image\//.test(file.type || "")) { alert("กรุณาเลือกไฟล์รูปภาพ"); return; }
+  if (file.size > 30 * 1024 * 1024) { alert("ไฟล์ใหญ่เกินไป (เกิน 30MB) ลองลดขนาดรูปก่อน"); return; }
+  if (builder.photo?.thumb) URL.revokeObjectURL(builder.photo.thumb);
+  builder.photo = { status: "loading", progress: 0, message: "กำลังเตรียมรูป...", thumb: URL.createObjectURL(file), file, result: null, text: "", inverted: null };
+  tbPhotoRender();
+  await tbPhotoProcess(undefined);
+}
+async function tbPhotoProcess(invertOverride) {
+  const p = builder.photo;
+  if (!p) return;
+  const run = ++tbPhotoRun, alive = () => builder.photo === p && run === tbPhotoRun;
+  try {
+    p.status = "loading"; p.progress = 0; p.message = "กำลังโหลดข้อมูลโปเกม่อน..."; tbPhotoRender();
+    await loadDex();
+    if (!alive()) return;
+    p.message = "กำลังเตรียมรูป..."; tbPhotoRender();
+    const prep = await prepareImageForOcr(p.file, { invert: invertOverride });
+    if (!alive()) return;
+    p.status = "reading"; p.inverted = prep.inverted; p.message = "กำลังโหลดตัวอ่านภาพ (ครั้งแรกอาจใช้เวลาสักครู่)..."; tbPhotoRender();
+    const ocr = await runOcr(prep.canvas, m => {
+      if (!alive()) return;
+      p.progress = Number(m.progress) || 0;
+      p.message = m.status === "recognizing text" ? `กำลังอ่านข้อความ ${Math.round(p.progress * 100)}%` : "กำลังโหลดตัวอ่านภาพ (ครั้งแรกอาจใช้เวลาสักครู่)...";
+      tbPhotoRenderSoon();
+    });
+    if (!alive()) return;
+    p.text = ocr.text;
+    p.result = extractTeamFromOcr(ocr, { imageWidth: prep.canvas.width, imageHeight: prep.canvas.height });
+    p.status = "done"; p.progress = 1; p.message = `อ่านเสร็จแล้ว (${p.result.mons.length} ตัว)`;
+  } catch (error) {
+    console.error("photo import failed:", error);
+    if (!alive()) return;
+    p.status = "error";
+    p.message = DEX.failed ? "โหลดข้อมูลโปเกม่อนไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองใหม่" : "อ่านรูปไม่สำเร็จ (ตรวจอินเทอร์เน็ต เพราะต้องโหลดตัวอ่านภาพ หรือลองรูปอื่น) — กรอกเองหรือใช้โค้ดแทนได้";
+  }
+  tbPhotoRender();
+}
+function tbPhotoApply() {
+  const r = builder.photo?.result;
+  if (!r || !r.mons.length) return;
+  const hasData = builder.draft.mons.some(m => m.species.trim());
+  if (hasData && !confirm("นำเข้าจากภาพจะแทนที่ข้อมูลในช่องทั้งหมด ต้องการต่อไหม?")) return;
+  const padded = r.mons.map(tbNormalizeMon);
+  while (padded.length < 6) padded.push(tbBlankMon());
+  builder.draft.mons = padded.slice(0, 6);
+  builder.draft.evMode = tbDetectEvMode(builder.draft.mons);
+  const firstIssue = builder.draft.mons.findIndex(m => m.species.trim() && tbSlotIssues(m, true).length);
+  builder.slot = firstIssue >= 0 ? firstIssue : 0;
+  builder.megaView = {};
+  tbRender();
+  document.getElementById("tb-slot-form")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+}
+async function tbUseAsSheet() {
+  if (!builder.submit) return;
+  const mons = tbCleanMons();
+  if (!mons.length) { alert("ใส่โปเกม่อนอย่างน้อย 1 ตัวก่อน"); return; }
+  const issues = mons.map(m => ({ m, list: tbSlotIssues(m, true) })).filter(x => x.list.length);
+  if (issues.length && !confirm(`ยังมีโปเกม่อน ${issues.length} ตัวที่ข้อมูลไม่ครบ (${issues.map(x => x.m.species + ": " + x.list.join(", ")).join(" | ")})\nต้องการส่ง Team Sheet แบบนี้เลยไหม? (กด "ยกเลิก" เพื่อกลับไปเติม)`)) return;
+  const text = exportShowdownTeam(mons), submit = builder.submit;
+  closeTeamBuilder();
+  try { await submit.onUse(text); }
+  catch (error) { console.error("submit sheet failed:", error); alert("ส่ง Team Sheet ไม่สำเร็จ กรุณาลองใหม่"); }
+}
 function tbEditorHtml() {
-  const d = builder.draft;
-  const tabs = d.mons.map((m, i) => `<button type="button" class="tb-slot-tab${i === builder.slot ? " active" : ""}" data-tb="slot" data-i="${i}">${i + 1}. ${escapeHtml(m.species || "ว่าง")}</button>`).join("");
-  return `<div class="tb-head"><h2>${builder.editingId ? "✏️ แก้ไขทีม" : "➕ สร้างทีมใหม่"}</h2><button type="button" class="btn-leave-small" data-tb="back">⬅ กลับรายการทีม</button></div>
+  const d = builder.draft, sub = !!builder.submit;
+  const tabs = d.mons.map((m, i) => `<button type="button" class="tb-slot-tab${i === builder.slot ? " active" : ""}" data-tb="slot" data-i="${i}">${escapeHtml(tbTabLabel(m, i))}</button>`).join("");
+  const head = sub
+    ? `<div class="tb-head"><h2>🧩 สร้างทีมสำหรับส่ง Team Sheet</h2><button type="button" class="btn-leave-small" data-tb="close">✕ ยกเลิก</button></div><p class="small-text">กรอกทีมด้านล่าง (ข้ามช่องที่ไม่รู้ได้) หรือใช้โค้ด/ภาพถ่ายช่วยกรอกด้านล่าง แล้วกด “ใช้ทีมนี้เป็น Team Sheet” ระบบจะส่งให้ทันที</p>`
+    : `<div class="tb-head"><h2>${builder.editingId ? "✏️ แก้ไขทีม" : "➕ สร้างทีมใหม่"}</h2><button type="button" class="btn-leave-small" data-tb="back">⬅ กลับรายการทีม</button></div>
     <div class="tb-two"><div><label class="field-label">ชื่อทีม</label><input type="text" maxlength="60" placeholder="เช่น My Regional Team" data-tb-field="name" value="${escapeHtml(d.name)}"></div>
-    <div><label class="field-label">โค้ดทีม (Team ID)</label><input type="text" maxlength="30" placeholder="เช่น 9979J V2YPM" data-tb-field="code" value="${escapeHtml(d.code)}"></div></div>
-    <details class="tb-import"><summary>📥 วางทีมจาก Pokémon Showdown (นำเข้าแทนการกรอกเอง)</summary>
-      <textarea id="tb-import-text" rows="10" placeholder="วางโค้ดทีมจาก Pokémon Showdown ที่นี่ (EV ใส่หรือไม่ใส่ก็ได้)"></textarea>
-      <button type="button" class="primary" data-tb="import">นำเข้าทีมนี้</button></details>
+    <div><label class="field-label">โค้ดทีม (Team ID)</label><input type="text" maxlength="30" placeholder="เช่น 9979J V2YPM" data-tb-field="code" value="${escapeHtml(d.code)}"></div></div>`;
+  const actions = sub
+    ? `<div class="tb-actions"><button type="button" class="primary" data-tb="use-sheet">✅ ใช้ทีมนี้เป็น Team Sheet</button><button type="button" class="btn-leave-small" data-tb="copy">📋 คัดลอกเป็นโค้ด Showdown</button></div>`
+    : `<div class="tb-actions"><button type="button" class="primary" data-tb="save">💾 บันทึกทีม</button><button type="button" class="btn-leave-small" data-tb="copy">📋 คัดลอกเป็นโค้ด Showdown</button></div>`;
+  return `${head}
     <label class="field-label">หน่วยของค่า EV</label>
     <select data-tb-field="evmode"><option value="sp"${d.evMode === "sp" ? " selected" : ""}>Stat Points (สูงสุด 32 ต่อค่า รวม 66)</option><option value="ev"${d.evMode === "ev" ? " selected" : ""}>EV แบบเดิม (สูงสุด 252 ต่อค่า รวม 510)</option></select>
     <div class="tb-slot-tabs">${tabs}</div>
     <div id="tb-slot-form">${tbSlotFormHtml()}</div>
+    ${tbAidHtml()}
     <h3 class="tb-preview-title">ตัวอย่างชีท (กดท่า/โปเกม่อนเพื่อดูรายละเอียด)</h3>
     <div id="tb-preview"></div>
-    <div class="tb-actions"><button type="button" class="primary" data-tb="save">💾 บันทึกทีม</button><button type="button" class="btn-leave-small" data-tb="copy">📋 คัดลอกเป็นโค้ด Showdown</button></div>`;
+    ${actions}`;
 }
+
 function tbRender() {
   const panel = document.getElementById("tb-panel");
   if (!panel) return;
   panel.innerHTML = builder.view === "edit" ? tbEditorHtml() : tbListHtml();
   if (builder.view === "edit") {
     tbUpdatePreview();
+    tbPhotoRender();
     hydrateSheetSprites(panel);
     loadDex().then(() => { if (builder.view === "edit") tbRefreshSlot(); }).catch(() => {});
   }
@@ -4757,7 +4917,8 @@ function tbSchedulePreview() {
   clearTimeout(builder.previewTimer);
   builder.previewTimer = setTimeout(tbUpdatePreview, 150);
 }
-function openTeamBuilder() {
+function openTeamBuilder(opts) {
+  const o = opts && typeof opts === "object" && !("target" in opts) ? opts : {};      // ถูกเรียกจาก event ของปุ่ม -> ไม่มีตัวเลือก
   if (!currentUser) {
     if (confirm("ต้องเข้าสู่ระบบด้วย Google ก่อนถึงจะใช้ Team Builder และเก็บทีมได้ ต้องการเข้าสู่ระบบตอนนี้ไหม?")) document.getElementById("btn-login")?.click();
     return;
@@ -4765,8 +4926,23 @@ function openTeamBuilder() {
   const root = document.getElementById("screen-teambuilder");
   root.classList.remove("hidden");
   document.body.classList.add("tb-open");
-  builder.view = "list";
+  if (builder.photo?.thumb) URL.revokeObjectURL(builder.photo.thumb);
+  builder.photo = null; tbPhotoRun++;
+  builder.submit = o.submit || null;
+  builder.aid = o.aid || "";
   const panel = document.getElementById("tb-panel");
+  if (builder.submit) {
+    // โหมดส่งเป็น Team Sheet: เปิดหน้ากรอกทีมทันที (เริ่มจากทีมที่เคยส่ง/พิมพ์ไว้ถ้ามี)
+    const mons = (o.initialText ? parseShowdownTeam(o.initialText) : []).map(tbNormalizeMon).slice(0, 6);
+    while (mons.length < 6) mons.push(tbBlankMon());
+    builder.editingId = null; builder.draft = tbBlankDraft(); builder.draft.mons = mons;
+    builder.draft.evMode = tbDetectEvMode(mons);
+    builder.slot = 0; builder.megaView = {}; builder.view = "edit";
+    tbRender();
+    loadDex().then(() => { if (builder.view === "edit") tbRefreshSlot(); }).catch(() => {});
+    return;
+  }
+  builder.view = "list";
   panel.innerHTML = '<p class="small-text">กำลังโหลดทีมของคุณ...</p>';
   ensureMyTeamsLoaded(true).then(() => tbRender()).catch(error => {
     console.error("load teams failed:", error);
@@ -4949,6 +5125,7 @@ function tbSlotFormHtml() {
         <button type="button" class="tb-pick${m.item ? " filled" : ""}" data-tb="pick-item"><span class="tb-pick-icon">${sheetItemIconHtml(m.item)}</span><span>${m.item ? escapeHtml(m.item) : "เลือกไอเทม"}</span><em>▾</em></button>
       </div>
     </div>
+    ${tbIssuesHtml(m)}
     <label class="field-label">อบิลิตี้ (กดเลือก)</label>${tbAbilityChipsHtml(m)}
     <label class="field-label">ท่า (4 ท่า)</label><div class="tb-moves">${moves}</div>
     ${tbStatsSectionHtml(builder.slot)}
@@ -4958,7 +5135,7 @@ function tbRefreshSlot() {
   const form = document.getElementById("tb-slot-form");
   if (form) { form.innerHTML = tbSlotFormHtml(); hydrateSheetSprites(form); }
   const tab = document.querySelector(`.tb-slot-tab[data-i="${builder.slot}"]`);
-  if (tab && builder.draft) tab.textContent = `${builder.slot + 1}. ${builder.draft.mons[builder.slot].species.trim() || "ว่าง"}`;
+  if (tab && builder.draft) tab.textContent = tbTabLabel(builder.draft.mons[builder.slot], builder.slot);
   tbUpdatePreview();
 }
 
@@ -5106,7 +5283,7 @@ function tbPickerOpen(kind, idx = 0) {
 (function initTeamBuilder() {
   const root = document.getElementById("screen-teambuilder");
   if (!root) return;
-  document.getElementById("btn-open-teambuilder")?.addEventListener("click", openTeamBuilder);
+  document.getElementById("btn-open-teambuilder")?.addEventListener("click", () => openTeamBuilder());
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || root.classList.contains("hidden") || document.querySelector(".gacha-overlay")) return;
     if (picker.el && !picker.el.classList.contains("hidden")) tbPickerClose(); else closeTeamBuilder();
@@ -5154,7 +5331,15 @@ function tbPickerOpen(kind, idx = 0) {
     } else if (act === "sp-reset") {
       builder.draft.mons[builder.slot].evs = null;
       tbRefreshSlot();
-    } else if (act === "import") {
+    } else if (act === "aid") {
+      builder.aid = builder.aid === btn.dataset.which ? "" : btn.dataset.which;
+      document.querySelectorAll(".tb-aid-tab").forEach(b => b.classList.toggle("active", b.dataset.which === builder.aid));
+      document.getElementById("tb-aid-code")?.classList.toggle("hidden", builder.aid !== "code");
+      document.getElementById("tb-aid-photo")?.classList.toggle("hidden", builder.aid !== "photo");
+    } else if (act === "use-sheet") tbUseAsSheet();
+    else if (act === "photo-apply") tbPhotoApply();
+    else if (act === "photo-retry") { if (builder.photo) tbPhotoProcess(!builder.photo.inverted); }
+    else if (act === "import") {
       const mons = parseShowdownTeam(document.getElementById("tb-import-text").value);
       if (!mons.length) { alert("อ่านโค้ดทีมไม่ได้ ตรวจรูปแบบจาก Pokémon Showdown อีกครั้ง"); return; }
       const padded = mons.map(tbNormalizeMon);
@@ -5163,7 +5348,7 @@ function tbPickerOpen(kind, idx = 0) {
       // ถ้ามีค่าเกิน 32 ต่อค่า หรือรวมเกิน 66 แปลว่าเป็น EV แบบเดิม
       const legacy = padded.some(m => SHEET_STATS.some(k => Number(m.evs?.[k]) > 32) || tbEvTotal(m) > 66);
       builder.draft.evMode = legacy ? "ev" : "sp";
-      builder.slot = 0; builder.megaView = {}; tbRender();
+      builder.slot = 0; builder.megaView = {}; builder.aid = "code"; tbRender();
     } else if (act === "save") tbSave();
     else if (act === "copy") tbCopyText(exportShowdownTeam(tbCleanMons()));
   });
@@ -5189,6 +5374,12 @@ function tbPickerOpen(kind, idx = 0) {
     tbSchedulePreview();
   });
   root.addEventListener("change", (event) => {
+    if (event.target.dataset?.tbFile) {                    // เลือก/ถ่ายรูป
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (file) tbPhotoPicked(file);
+      return;
+    }
     const field = event.target.dataset?.tbField;
     if (!field || !builder.draft) return;
     const d = builder.draft;
@@ -5407,3 +5598,420 @@ document.getElementById("tournament-history")?.addEventListener("change", (event
   historyPlayerFilter = event.target.value;
   if (latestRoom) renderTournamentHistory(latestRoom);
 });
+
+// =====================================================================
+// อ่านทีมจากภาพ (OCR) — ทำงานในเครื่องผู้ใช้ ไม่อัปโหลดรูปไปที่ไหน
+// 1) เตรียมรูป (ขยาย/ขาวดำ/กลับสีถ้าพื้นหลังมืด) -> 2) Tesseract.js อ่านข้อความ + ตำแหน่งคำ
+// 3) จับคู่คำกับพจนานุกรม Showdown (โปเกม่อน/ไอเทม/ท่า/อบิลิตี้/นิสัย) แบบยอมให้ผิดเล็กน้อย
+// 4) แบ่งว่าคำไหนเป็นของโปเกม่อนตัวไหนด้วยตำแหน่งบนภาพ  ส่วนที่อ่านไม่ได้ปล่อยว่างให้ผู้เล่นเติมเอง
+// =====================================================================
+const OCR_TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+const OCR_STOPWORDS = new Set(["ability", "helditem", "item", "nature", "basestats", "stats", "team", "teamid", "gameplan", "moves", "move", "evs", "power", "accuracy", "priority", "level", "mega", "form", "megaevolve", "normalform", "target", "pokemon", "type", "base", "total", "held", "focus", "pokemonfocus", "reference", "mechanics", "english"]);
+let ocrScriptPromise = null;
+function loadTesseract() {
+  if (typeof window !== "undefined" && window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (!ocrScriptPromise) {
+    ocrScriptPromise = new Promise((resolve, reject) => {
+      const el = document.createElement("script");
+      el.src = OCR_TESSERACT_URL; el.async = true;
+      el.onload = () => (window.Tesseract ? resolve(window.Tesseract) : reject(new Error("Tesseract missing")));
+      el.onerror = () => { ocrScriptPromise = null; reject(new Error("cannot load tesseract")); };
+      document.head.appendChild(el);
+    });
+  }
+  return ocrScriptPromise;
+}
+
+// ---------- เตรียมรูป ----------
+function ocrDecideInvert(meanLuminance) { return meanLuminance < 118; }          // พื้นมืด ตัวสว่าง -> กลับสีให้เป็นตัวดำบนพื้นขาว
+function ocrScaleFor(width) {
+  if (width < 1600) return Math.min(3, 1600 / Math.max(width, 1));
+  if (width > 3200) return 3200 / width;
+  return 1;
+}
+async function ocrLoadBitmap(file) {
+  if (typeof createImageBitmap === "function") {
+    try { return await createImageBitmap(file, { imageOrientation: "from-image" }); } catch (e) { /* ใช้ <img> แทน */ }
+  }
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("cannot read image")); };
+    img.src = url;
+  });
+}
+async function prepareImageForOcr(file, opts = {}) {
+  const bmp = await ocrLoadBitmap(file);
+  const scale = ocrScaleFor(bmp.width);
+  const w = Math.max(1, Math.round(bmp.width * scale)), h = Math.max(1, Math.round(bmp.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, 0, 0, w, h);
+  const img = ctx.getImageData(0, 0, w, h), d = img.data, hist = new Uint32Array(256);
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const g = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    d[i] = g; hist[g]++; sum += g;
+  }
+  const mean = sum / (w * h);
+  const invert = opts.invert === undefined || opts.invert === null ? ocrDecideInvert(mean) : !!opts.invert;
+  // ยืดคอนทราสต์ระหว่างเปอร์เซ็นไทล์ที่ 2 - 98
+  let acc = 0, lo = 0, hi = 255;
+  const total = w * h;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= total * 0.02) { lo = v; break; } }
+  acc = 0;
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= total * 0.02) { hi = v; break; } }
+  const span = Math.max(1, hi - lo);
+  for (let i = 0; i < d.length; i += 4) {
+    let v = Math.max(0, Math.min(255, Math.round((d[i] - lo) * 255 / span)));
+    if (invert) v = 255 - v;
+    d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return { canvas, inverted: invert, mean, scale };
+}
+function ocrWordsFromData(data) {
+  let words = Array.isArray(data?.words) && data.words.length ? data.words : [];
+  if (!words.length && Array.isArray(data?.blocks)) {
+    data.blocks.forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => (l.words || []).forEach(w => words.push(w)))));
+  }
+  return words.map(w => ({
+    text: String(w.text || "").trim(), conf: Number(w.confidence ?? w.conf ?? 100),
+    x0: w.bbox?.x0 ?? 0, y0: w.bbox?.y0 ?? 0, x1: w.bbox?.x1 ?? 0, y1: w.bbox?.y1 ?? 0
+  })).filter(w => w.text);
+}
+async function runOcr(canvas, onProgress) {
+  const T = await loadTesseract();
+  const worker = await T.createWorker("eng", 1, { logger: m => onProgress?.(m) });
+  try {
+    await worker.setParameters({ tessedit_pageseg_mode: "11", preserve_interword_spaces: "1" });   // 11 = ข้อความกระจัดกระจาย เหมาะกับการ์ดหลายช่อง
+    const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
+    return { text: data?.text || "", words: ocrWordsFromData(data) };
+  } finally {
+    try { await worker.terminate(); } catch (e) { /* ignore */ }
+  }
+}
+
+// ---------- พจนานุกรม + จับคู่แบบยอมให้ผิดเล็กน้อย ----------
+function levenshtein(a, b, max = Infinity) {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      cur[j] = v; if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+function ocrEditsAllowed(len) { return len <= 4 ? 0 : len <= 7 ? 1 : len <= 12 ? 2 : 3; }
+let ocrDictCache = null;
+function ocrDictionaries() {
+  const key = Object.keys(DEX.pokedex || {}).length + ":" + (DEX.itemNames?.length || 0) + ":" + (DEX.moveNames?.length || 0);
+  if (ocrDictCache && ocrDictCache.key === key) return ocrDictCache.dict;
+  const mk = names => {
+    const byId = new Map(), byLen = {};
+    names.forEach(name => {
+      const id = toID(name);
+      if (!id || byId.has(id)) return;
+      byId.set(id, name);
+      (byLen[id.length] = byLen[id.length] || []).push([id, name]);
+    });
+    return { byId, byLen };
+  };
+  const species = Object.values(DEX.pokedex || {}).filter(sp => sp && sp.name && sp.num > 0 && !/^(Gmax|Primal|Totem)/.test(sp.forme || "")).map(sp => sp.name);
+  const abilities = Object.values(DEX.abilities || {}).filter(a => a && a.name).map(a => a.name);
+  const dict = { species: mk(species), items: mk(DEX.itemNames || []), moves: mk(DEX.moveNames || []), abilities: mk(abilities), natures: mk(SHEET_NATURE_NAMES) };
+  ocrDictCache = { key, dict };
+  return dict;
+}
+function ocrLookup(dict, id) {
+  const exact = dict.byId.get(id);
+  if (exact) return { name: exact, edits: 0 };
+  if (id.length <= 4) return null;                               // คำสั้นต้องตรงเป๊ะ กันคำขยะจาก OCR
+  let best = null;
+  for (let len = id.length - 3; len <= id.length + 3; len++) {
+    const bucket = dict.byLen[len];
+    if (!bucket) continue;
+    for (const [cid, name] of bucket) {
+      // จำนวนที่ผิดได้ดูทั้งคำที่อ่านมาและชื่อจริง (ชื่อยาวผิดได้มากกว่า) แต่ไม่เกิน 2 เมื่อคำที่อ่านมาสั้น
+      const limit = Math.max(ocrEditsAllowed(id.length), Math.min(ocrEditsAllowed(cid.length), 2));
+      if (Math.abs(len - id.length) > limit) continue;
+      const d = levenshtein(id, cid, limit);
+      if (d <= limit && (!best || d < best.edits)) best = { name, edits: d };
+    }
+  }
+  return best;
+}
+function ocrGroupLines(words) {
+  const sorted = [...words].sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1));
+  const lines = [];
+  sorted.forEach(w => {
+    const cy = (w.y0 + w.y1) / 2, h = Math.max(1, w.y1 - w.y0);
+    const line = lines.find(l => Math.abs(cy - l.cy) <= 0.55 * Math.max(h, l.h));
+    if (line) { line.words.push(w); line.cy = (line.cy * (line.words.length - 1) + cy) / line.words.length; line.h = Math.max(line.h, h); }
+    else lines.push({ cy, h, words: [w] });
+  });
+  lines.forEach((l, i) => { l.index = i; l.words.sort((a, b) => a.x0 - b.x0); });
+  return lines;
+}
+// ไม่มีตำแหน่งคำ (เช่นได้แต่ข้อความ) -> สร้างตำแหน่งจำลองเป็นคอลัมน์เดียวเรียงบนลงล่าง
+function ocrPseudoWords(text) {
+  const words = [];
+  String(text || "").split(/\r?\n/).forEach((line, row) => {
+    let col = 0;
+    line.split(/\s+/).filter(Boolean).forEach(tok => {
+      words.push({ text: tok, conf: 100, x0: col * 12, y0: row * 30, x1: (col + tok.length) * 12, y1: row * 30 + 24 });
+      col += tok.length + 1;
+    });
+  });
+  return words;
+}
+function ocrFindHits(lines, dict) {
+  const hits = [], cache = new Map();
+  const lookupAll = (id) => {
+    if (cache.has(id)) return cache.get(id);
+    const alts = [];
+    ["species", "items", "moves", "abilities", "natures"].forEach(cat => { const r = ocrLookup(dict[cat], id); if (r) alts.push({ cat, name: r.name, edits: r.edits }); });
+    cache.set(id, alts);
+    return alts;
+  };
+  lines.forEach(line => {
+    const w = line.words, n = w.length, consumed = new Array(n).fill(false), cands = [];
+    for (let i = 0; i < n; i++) {
+      for (let L = Math.min(4, n - i); L >= 1; L--) {
+        let ok = true;
+        for (let k = 1; k < L; k++) {                                     // คำในวลีเดียวกันต้องอยู่ติดกัน ไม่ข้ามคอลัมน์
+          const gap = w[i + k].x0 - w[i + k - 1].x1;
+          const hh = Math.max(w[i + k].y1 - w[i + k].y0, w[i + k - 1].y1 - w[i + k - 1].y0, 1);
+          if (gap > 2.4 * hh) { ok = false; break; }
+        }
+        if (!ok) continue;
+        const id = toID(w.slice(i, i + L).map(x => x.text).join(" "));
+        if (id.length < 4 || OCR_STOPWORDS.has(id)) continue;
+        const alts = lookupAll(id);
+        if (alts.length) cands.push({ i, L, id, alts, edits: Math.min(...alts.map(a => a.edits)) });
+      }
+    }
+    cands.sort((a, b) => b.L - a.L || a.edits - b.edits || b.id.length - a.id.length);
+    cands.forEach(c => {
+      if (consumed.slice(c.i, c.i + c.L).some(Boolean)) return;
+      for (let k = c.i; k < c.i + c.L; k++) consumed[k] = true;
+      const ws = w.slice(c.i, c.i + c.L);
+      hits.push({
+        alts: c.alts, text: ws.map(x => x.text).join(" "),
+        x0: Math.min(...ws.map(x => x.x0)), y0: Math.min(...ws.map(x => x.y0)),
+        x1: Math.max(...ws.map(x => x.x1)), y1: Math.max(...ws.map(x => x.y1))
+      });
+    });
+  });
+  return hits;
+}
+function ocrIsAnchor(hit) {
+  const sp = hit.alts.find(a => a.cat === "species");
+  if (!sp) return false;
+  const others = hit.alts.filter(a => a.cat !== "species").map(a => a.edits);
+  return !others.length || sp.edits <= Math.min(...others);
+}
+function ocrAssign(anchors, tokens, imgW) {
+  const tolX = imgW * 0.12;
+  anchors.forEach(a => { a.tokens = []; });
+  tokens.forEach(tk => {
+    let best = null, bestCost = Infinity;
+    anchors.forEach(a => {
+      const tolY = Math.max(10, (a.y1 - a.y0) * 0.8);
+      if (a.y0 - tolY > tk.y1) return;                     // การ์ดต้องอยู่เหนือ/ระดับเดียวกับคำ
+      if (tk.x0 < a.x0 - tolX) return;                     // ไม่ใช่คอลัมน์ทางซ้ายของการ์ด
+      const cost = Math.max(0, tk.y0 - a.y1) + 1.5 * Math.max(0, tk.x0 - a.x0);
+      if (cost < bestCost) { bestCost = cost; best = a; }
+    });
+    if (best) best.tokens.push({ ...tk, cost: bestCost });
+  });
+}
+function ocrReadingOrder(anchors, imgH) {
+  const rowTol = Math.max(40, imgH * 0.03);
+  const byY = [...anchors].sort((a, b) => a.y0 - b.y0);
+  const rows = [];
+  byY.forEach(a => {
+    const row = rows.find(r => Math.abs(a.y0 - r.y) <= rowTol);
+    if (row) row.items.push(a); else rows.push({ y: a.y0, items: [a] });
+  });
+  rows.sort((a, b) => a.y - b.y);
+  return rows.flatMap(r => r.items.sort((a, b) => a.x0 - b.x0));
+}
+const OCR_EV_RE = /(\d{1,3})\s*(HP|Atk|Def|SpA|SpD|Spe)\b/gi;
+function ocrParseEvs(text) {
+  const evs = {};
+  for (const m of String(text).matchAll(OCR_EV_RE)) evs[m[2].toLowerCase()] = Number(m[1]);
+  return Object.keys(evs).length ? evs : null;
+}
+function extractTeamFromOcr(ocr, opts = {}) {
+  const dict = ocrDictionaries();
+  let words = (ocr.words || []).filter(w => w.text && w.conf >= 20);
+  if (!words.length && ocr.text) words = ocrPseudoWords(ocr.text);
+  const imgW = opts.imageWidth || Math.max(1, ...words.map(w => w.x1));
+  const imgH = opts.imageHeight || Math.max(1, ...words.map(w => w.y1));
+  const lines = ocrGroupLines(words);
+  const hits = ocrFindHits(lines, dict);
+  let anchors = hits.filter(ocrIsAnchor).map(h => {
+    const alt = h.alts.find(a => a.cat === "species");
+    return { ...h, species: alt.name, edits: alt.edits };
+  });
+  const tokens = hits.filter(h => !ocrIsAnchor(h));
+  const evLines = lines.map(l => ({ text: l.words.map(w => w.text).join(" "), x0: l.words[0].x0, y0: Math.min(...l.words.map(w => w.y0)), y1: Math.max(...l.words.map(w => w.y1)) }))
+    .filter(l => /\bEVs?\b/i.test(l.text) && ocrParseEvs(l.text));
+  const evTokens = evLines.map(l => ({ x0: l.x0, y0: l.y0, y1: l.y1, ev: ocrParseEvs(l.text.replace(/^.*?\bEVs?\b:?/i, "")) })).filter(t => t.ev);
+  // ตัวที่ซ้ำกัน (เช่นการ์ดกับแผงรายละเอียด) เก็บตัวที่มีข้อมูลมากกว่า, เกิน 6 ตัวเก็บ 6 ตัวที่มีหลักฐานมากสุด
+  for (let pass = 0; pass < 4; pass++) {
+    ocrAssign(anchors, [...tokens, ...evTokens.map(e => ({ ...e, alts: [{ cat: "ev", name: "", edits: 0 }] }))], imgW);
+    const keep = new Map();
+    anchors.forEach(a => {
+      const sp = DEX.pokedex[toID(a.species)];
+      const key = toID(sp?.baseSpecies || a.species);
+      const cur = keep.get(key);
+      if (!cur || a.tokens.length > cur.tokens.length || (a.tokens.length === cur.tokens.length && a.edits < cur.edits)) keep.set(key, a);
+    });
+    let kept = anchors.filter(a => [...keep.values()].includes(a));
+    if (kept.length > 6) kept = [...kept].sort((a, b) => b.tokens.length - a.tokens.length || a.edits - b.edits).slice(0, 6);
+    if (kept.length === anchors.length) break;
+    anchors = kept;
+  }
+  const ordered = ocrReadingOrder(anchors, imgH);
+  const mons = [], report = [];
+  ordered.forEach(a => {
+    const sp = DEX.pokedex[toID(a.species)];
+    const isMegaForme = /^Mega/.test(sp?.forme || "");
+    const base = isMegaForme ? (DEX.pokedex[toID(sp.baseSpecies)] || sp) : sp;
+    const allowedAbilities = new Set([...Object.values(base?.abilities || {})].map(toID));
+    const used = new Set();
+    const best = (cat, filter = () => true) => a.tokens
+      .map((tk, idx) => ({ tk, idx, alt: tk.alts.find(x => x.cat === cat) }))
+      .filter(x => x.alt && !used.has(x.idx) && filter(x.alt))
+      .sort((p, q) => p.alt.edits - q.alt.edits || p.tk.cost - q.tk.cost)[0];
+    const pick = (cat, filter) => { const r = best(cat, filter); if (r) used.add(r.idx); return r?.alt.name || ""; };
+    const ability = base ? pick("abilities", alt => allowedAbilities.has(toID(alt.name))) : pick("abilities");
+    let item = "";
+    const megaStone = isMegaForme ? sp.requiredItem : "";
+    const stoneTok = megaStone ? best("items", alt => toID(alt.name) === toID(megaStone)) : null;
+    if (stoneTok) { used.add(stoneTok.idx); item = stoneTok.alt.name; }
+    else item = pick("items");
+    if (!item && megaStone) item = megaStone;                       // ชื่อเมก้าบนการ์ด -> เดาหินจากร่างเมก้า
+    const nature = pick("natures");
+    const moveToks = a.tokens
+      .map((tk, idx) => ({ tk, idx, alt: tk.alts.find(x => x.cat === "moves") }))
+      .filter(x => x.alt && !used.has(x.idx) && toID(x.alt.name) !== toID(item) && toID(x.alt.name) !== toID(ability))
+      .sort((p, q) => p.tk.y0 - q.tk.y0 || p.tk.x0 - q.tk.x0);
+    const moves = [];
+    moveToks.forEach(x => { if (moves.length < 4 && !moves.includes(x.alt.name)) moves.push(x.alt.name); });
+    const evTok = a.tokens.find(tk => tk.alts.some(x => x.cat === "ev"));
+    const mon = { species: base?.name || a.species, nickname: "", gender: "", item, ability, nature, level: "", moves: [...moves, "", "", "", ""].slice(0, 4), evs: evTok?.ev || null };
+    mons.push(mon);
+    const missing = [];
+    if (!item) missing.push("ไอเทม");
+    if (!ability) missing.push("อบิลิตี้");
+    if (!nature) missing.push("นิสัย");
+    if (moves.length < 4) missing.push(`ท่า (${moves.length}/4)`);
+    report.push({ species: mon.species, missing, megaGuess: !!megaStone && !stoneTok, extraMoves: moveToks.length > moves.length });
+  });
+  return { mons, report, anchors: anchors.length, hits: hits.length };
+}
+
+// ---------- ล็อบบี้: ปุ่มสร้างทีม / ตัวเสริม ----------
+function submitLobbySheet(text) {
+  const teamText = String(text || "").trim(), teamSheet = teamSheetWithoutEvs(teamText);
+  const input = document.getElementById("lobby-team-input");
+  if (input) input.value = teamText;
+  return update(ref(db, `rooms/${currentRoomId}/players/${currentPlayerId}`), { teamText: teamText || null, teamSheet: teamSheet || null })
+    .then(() => alert("ส่ง Team Sheet แล้ว ✅"));
+}
+function openLobbySheetBuilder(aid) {
+  openTeamBuilder({ aid, submit: { onUse: submitLobbySheet }, initialText: document.getElementById("lobby-team-input")?.value || latestRoom?.players?.[currentPlayerId]?.teamText || "" });
+}
+document.getElementById("btn-lobby-builder")?.addEventListener("click", () => openLobbySheetBuilder(""));
+document.getElementById("btn-lobby-aid-code")?.addEventListener("click", () => openLobbySheetBuilder("code"));
+document.getElementById("btn-lobby-aid-photo")?.addEventListener("click", () => openLobbySheetBuilder("photo"));
+
+// =====================================================================
+// สถานะออนไลน์ (presence) + กู้คืนผู้เล่นที่หลุดจากห้อง
+// เดิมใช้ onDisconnect(...).remove() ลบผู้เล่นทันทีที่การเชื่อมต่อหลุด แต่ Safari/มือถือตัดการเชื่อมต่อเมื่อสลับแท็บ/ล็อกจอ
+// ผู้เล่น (และโฮสต์) จึงถูกลบออกจากห้องทั้งที่ไม่มีใครเตะ  ตอนนี้แค่ทำเครื่องหมายออฟไลน์ใน presence/{ห้อง}/{ผู้เล่น}
+// (แยกจากข้อมูลห้อง จึงไม่ทำให้เกิดรายการผู้เล่นผีและไม่ชนกับ transaction ของห้อง) ต้องเพิ่มกฎ presence ใน database_rules.json
+// =====================================================================
+let presenceMap = {}, presenceKey = "", presenceStops = [], selfRestoreAttempts = 0, lastKnownSelf = null;
+function presenceRef(roomId, playerId) { return ref(db, `presence/${roomId}/${playerId}`); }
+function startPresence(roomId, playerId) {
+  const key = `${roomId}/${playerId}`;
+  if (presenceKey === key) return;
+  stopPresence(false);
+  presenceKey = key;
+  const mine = presenceRef(roomId, playerId);
+  presenceStops.push(onValue(ref(db, ".info/connected"), async (snap) => {
+    if (snap.val() !== true) return;                                   // ต่อเน็ตได้ (รวมกลับมาจากการพักแท็บ) -> ประกาศว่าออนไลน์อีกครั้ง
+    try { await onDisconnect(mine).set(false); await set(mine, true); }
+    catch (error) { console.warn("presence ใช้ไม่ได้ (ตรวจว่าเพิ่มกฎ presence ใน Database Rules แล้ว):", error?.code || error); }
+  }));
+  presenceStops.push(onValue(ref(db, `presence/${roomId}`), (snap) => {
+    presenceMap = snap.val() || {};
+    if (latestRoom?.status === "waiting") renderLobby(latestRoom);
+  }, () => {}));
+}
+function stopPresence(clear) {
+  presenceStops.forEach(stop => { try { stop(); } catch (e) { /* ignore */ } });
+  presenceStops = [];
+  if (clear && presenceKey) {
+    const [roomId, playerId] = presenceKey.split("/");
+    const mine = presenceRef(roomId, playerId);
+    onDisconnect(mine).cancel().catch(() => {});
+    set(mine, null).catch(() => {});
+  }
+  presenceKey = ""; presenceMap = {};
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && presenceKey) {
+    const [roomId, playerId] = presenceKey.split("/");
+    set(presenceRef(roomId, playerId), true).catch(() => {});
+  }
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted && presenceKey) { const [roomId, playerId] = presenceKey.split("/"); set(presenceRef(roomId, playerId), true).catch(() => {}); }
+});
+
+// ไม่มีชื่อตัวเองในห้อง: ถ้ายังเป็นสมาชิกอยู่ (การเตะจะลบ uid ออกจาก memberUids) และห้องยังรอเริ่ม = ไม่ได้โดนเตะ ให้กู้คืนเงียบๆ
+function selfMissingAction(room, uid, playerId, attempts) {
+  if (!room?.players || room.players[playerId]) return "ok";
+  if (uid && room.memberUids?.[uid] && room.status === "waiting" && attempts < 3) return "restore";
+  return "kicked";
+}
+function cacheSelf(roomId, playerId, player) {
+  lastKnownSelf = player;
+  try { localStorage.setItem("vgcLab_self", JSON.stringify({ roomId, playerId, player })); } catch (e) { /* ignore */ }
+}
+function cachedSelf(roomId, playerId, uid) {
+  if (lastKnownSelf && lastKnownSelf.userUid === uid) return lastKnownSelf;
+  try {
+    const c = JSON.parse(localStorage.getItem("vgcLab_self") || "null");
+    if (c && c.roomId === roomId && c.playerId === playerId && c.player?.userUid === uid) return c.player;
+  } catch (e) { /* ignore */ }
+  return null;
+}
+async function restoreDroppedPlayer(roomId, playerId, room) {
+  const base = cachedSelf(roomId, playerId, currentUser.uid) || {
+    name: currentUser.displayName || "ผู้เล่น", userUid: currentUser.uid, money: room?.settings?.startMoney || 0,
+    joinedAt: Date.now(), pickTicketUsed: false, banTicketUsed: false, giftCount: 0, team: []
+  };
+  const restored = { ...base, isHost: room?.hostId === playerId };
+  await runTransaction(ref(db, `rooms/${roomId}/players/${playerId}`), cur => (cur === null ? restored : cur));   // สร้างเฉพาะตอนที่ยังไม่มี
+}
+// ด่านก่อนเริ่มเกม: ผู้เล่นต้องครบ 2 คน และเตือนถ้ามีคนออฟไลน์
+function lobbyStartBlockers(room, presence) {
+  const ids = competitivePlayerIds(room);
+  return { tooFew: ids.length < 2, offline: ids.filter(pid => presence?.[pid] === false) };
+}

@@ -515,3 +515,30 @@ body.tb-open { overflow:hidden; }
 .hist-state { margin-left:8px; padding:2px 10px; border-radius:999px; background:rgba(124,230,177,.2); color:#7ce6b1; font-size:.7rem; font-weight:800; vertical-align:middle; }
 .hist-state.live { background:rgba(255,212,90,.2); color:var(--gold); }
 .history-match.live { opacity:.85; border-style:dashed; }
+
+/* ---------- ตัวเสริมการกรอก: โค้ด / ภาพถ่าย ---------- */
+.sheet-aid-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:8px 0; }
+.tb-aid { margin-top:16px; padding:12px; border-radius:14px; background:rgba(255,255,255,.05); border:1px solid rgba(166,204,255,.18); }
+.tb-aid h3 { margin:0 0 4px; font-size:1.05rem; }
+.tb-aid-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+.tb-aid-tab { flex:1; min-width:150px; padding:10px 12px; border:1px solid rgba(166,204,255,.3); border-radius:12px; background:rgba(8,16,40,.7); color:#fff; font:inherit; font-weight:700; cursor:pointer; }
+.tb-aid-tab.active { border-color:#4f8cff; background:#1b2c52; }
+.tb-aid-panel.hidden { display:none; }
+.tb-aid-panel textarea { width:100%; box-sizing:border-box; margin:8px 0; border-radius:8px; padding:10px; font-size:16px; }
+.tb-photo-buttons { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+.tb-file-btn { cursor:pointer; }
+.tb-photo-row { display:flex; gap:12px; align-items:center; }
+.tb-photo-thumb { width:84px; height:84px; object-fit:cover; border-radius:10px; border:1px solid rgba(166,204,255,.3); }
+.tb-photo-info { flex:1; min-width:0; }
+.tb-progress { height:8px; margin-top:6px; border-radius:4px; background:rgba(255,255,255,.1); overflow:hidden; }
+.tb-progress i { display:block; height:100%; background:linear-gradient(90deg,#4f8cff,#7ce6b1); transition:width .2s; }
+.tb-photo-result { margin-top:10px; padding:10px; border-radius:12px; background:rgba(8,16,40,.55); }
+.tb-photo-result ol { margin:6px 0; padding-left:20px; }
+.tb-photo-result li { margin:8px 0; }
+.tb-missing { color:#ffb454; }
+.tb-ok { color:#7ce6b1; }
+.tb-photo-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+.tb-raw { max-height:200px; overflow:auto; white-space:pre-wrap; font-size:.72rem; }
+.tb-issues { margin:6px 0 2px; padding:8px 10px; border-radius:10px; background:rgba(255,180,84,.13); color:#ffd08a; font-size:.85rem; }
+.badge.offline { background:#6b7390; color:#fff; }
+
